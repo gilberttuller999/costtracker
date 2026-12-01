@@ -308,7 +308,19 @@ function buildSample() {
   });
   wallets.forEach((w) => { w.opening = target[w.id] - (flow[w.id] || 0); });
 
+  const plus = (n) => toISO(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n));
+  const reminders = [
+    { id: "r1", mode: "personal", kind: "receive", title: "Mark pays back utang", amount: 1000, date: plus(5), time: "18:00", repeat: "none", walletId: "w_gcash", category: "other_income", done: false },
+    { id: "r2", mode: "personal", kind: "pay", title: "Credit card payment", amount: 4500, date: plus(2), time: "10:00", repeat: "monthly", walletId: "w_bank", category: "bills", done: false },
+    { id: "r3", mode: "personal", kind: "pay", title: "LTO car registration", amount: 1850, date: plus(9), time: "09:00", repeat: "none", walletId: "w_cash", category: "transport", done: false },
+    { id: "r4", mode: "business", kind: "receive", title: "J&T COD remittance", amount: 8500, date: plus(3), time: "15:00", repeat: "none", walletId: "b_ewallet", category: "b_sales", done: false },
+    { id: "r5", mode: "business", kind: "pay", title: "Top up Facebook ads", amount: 3000, date: plus(0), time: "20:00", repeat: "none", walletId: "b_bank", category: "b_ads", done: false },
+    { id: "r6", mode: "business", kind: "pay", title: "Supplier restock – 20 units", amount: 18000, date: plus(6), time: "10:00", repeat: "none", walletId: "b_bank", category: "b_inventory", done: false },
+    { id: "r7", mode: "business", kind: "task", title: "Count stock & update inventory", amount: 0, date: plus(1), time: "17:00", repeat: "none", walletId: "b_bank", category: "b_inventory", done: false },
+  ];
+
   return {
+    reminders,
     version: 1,
     mode: "personal",
     currency: "PHP",
@@ -331,14 +343,23 @@ function emptyData(prev) {
       { id: uid(), mode: "personal", name: "Cash on Hand", type: "cash", color: "#10b981", opening: 0 },
       { id: uid(), mode: "business", name: "Business Cash", type: "cash", color: "#4f46e5", opening: 0 },
     ],
-    transactions: [], bills: [],
+    transactions: [], bills: [], reminders: [],
     budgets: { personal: { Needs: 15000, Wants: 5000, Bills: 8000, Subscriptions: 1000 }, business: { "Stock & Supplies": 20000, Marketing: 8000, Shipping: 4000, "Fixed Costs": 10000 } },
     isSample: false,
   };
 }
 
 function loadData() {
-  try { const raw = localStorage.getItem(STORAGE_KEY); if (raw) { const d = JSON.parse(raw); if (d && d.version === 1) return d; } } catch (e) {}
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const d = JSON.parse(raw);
+      if (d && d.version === 1) {
+        if (!Array.isArray(d.reminders)) d.reminders = d.isSample ? buildSample().reminders : [];
+        return d;
+      }
+    }
+  } catch (e) {}
   return null;
 }
 
@@ -400,6 +421,92 @@ function downloadCSV(txs, wallets, money, filename) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   return rows.length;
+}
+
+/* ================= REMINDERS + CALENDAR ================= */
+const REMINDER_KINDS = {
+  pay: { label: "To pay", icon: "ArrowUpRight", color: "#f43f5e", soft: "bg-rose-50 text-rose-600", txType: "expense", hint: "Bills, utang, restock, ads" },
+  receive: { label: "To receive", icon: "ArrowDownLeft", color: "#10b981", soft: "bg-emerald-50 text-emerald-700", txType: "income", hint: "Remittance, pautang, client payment" },
+  task: { label: "To-do", icon: "ListChecks", color: "#6366f1", soft: "bg-indigo-50 text-indigo-600", txType: null, hint: "Money tasks with no amount" },
+};
+const fmtTime = (t) => { if (!t) return ""; const [h, m] = t.split(":").map(Number); return `${((h + 11) % 12) + 1}:${pad(m)} ${h < 12 ? "AM" : "PM"}`; };
+const dayDiff = (iso) => Math.round((parseISO(iso) - startOfToday()) / DAY);
+function whenLabel(iso, time) {
+  const diff = dayDiff(iso);
+  const day = diff === 0 ? "Today" : diff === 1 ? "Tomorrow" : diff === -1 ? "Yesterday" : parseISO(iso).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  return time ? `${day} · ${fmtTime(time)}` : day;
+}
+function addMonthISO(iso) {
+  const d = parseISO(iso);
+  const day = d.getDate();
+  const last = new Date(d.getFullYear(), d.getMonth() + 2, 0).getDate();
+  return toISO(new Date(d.getFullYear(), d.getMonth() + 1, Math.min(day, last)));
+}
+function nextBillDateISO(bill, today) {
+  const st = billStatus(bill, today);
+  let y = today.getFullYear(), m = today.getMonth();
+  if (st.paid || st.diff < 0) m += 1;
+  const last = new Date(y, m + 1, 0).getDate();
+  return toISO(new Date(y, m, Math.min(bill.dueDay, last)));
+}
+const calStamp = (iso, time, addMin = 0) => {
+  const d = parseISO(iso);
+  const [h, mi] = (time || "09:00").split(":").map(Number);
+  d.setHours(h, mi + addMin, 0, 0);
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+};
+function googleCalendarUrl(ev) {
+  const tz = (Intl.DateTimeFormat().resolvedOptions() || {}).timeZone || "Asia/Manila";
+  const p = new URLSearchParams({ action: "TEMPLATE", text: ev.title, dates: `${calStamp(ev.date, ev.time)}/${calStamp(ev.date, ev.time, 30)}`, details: ev.details, ctz: tz });
+  if (ev.monthly) p.set("recur", "RRULE:FREQ=MONTHLY");
+  return "https://calendar.google.com/calendar/render?" + p.toString();
+}
+function downloadICS(ev) {
+  const esc = (s) => String(s || "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
+  const alarm = (trigger) => ["BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${esc(ev.title)}`, `TRIGGER:${trigger}`, "END:VALARM"];
+  const lines = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CostTracker//Reminders//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+    "BEGIN:VEVENT", `UID:${ev.uid || uid()}@costtracker`, `DTSTAMP:${stamp}`,
+    `DTSTART:${calStamp(ev.date, ev.time)}`, `DTEND:${calStamp(ev.date, ev.time, 30)}`,
+    `SUMMARY:${esc(ev.title)}`, `DESCRIPTION:${esc(ev.details)}`,
+    ...(ev.monthly ? ["RRULE:FREQ=MONTHLY"] : []),
+    ...alarm("-PT30M"), ...alarm("PT0M"),
+    "END:VEVENT", "END:VCALENDAR",
+  ];
+  const blob = new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${ev.title.replace(/[^\w\- ]+/g, "").trim() || "reminder"}.ics`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+function reminderEvent(r, money, wallets) {
+  const k = REMINDER_KINDS[r.kind] || REMINDER_KINDS.task;
+  const w = wallets.find((x) => x.id === r.walletId);
+  const amt = r.amount > 0 ? ` ${money.fmt(r.amount)}` : "";
+  const title = r.kind === "pay" ? `Pay: ${r.title}${amt}` : r.kind === "receive" ? `Receive: ${r.title}${amt}` : r.title;
+  const details = [`${k.label}${amt ? " –" + amt : ""}`, w ? `Wallet: ${w.name}` : "", r.note || "", "Open CostTracker and tap Done to log it."].filter(Boolean).join("\n");
+  return { uid: r.id, title, date: r.date, time: r.time || "09:00", details, monthly: r.repeat === "monthly" };
+}
+function billEvent(b, money, wallets, today) {
+  const w = wallets.find((x) => x.id === b.walletId);
+  return { uid: b.id, title: `Pay: ${b.name} ${money.fmt(b.amount)}`, date: nextBillDateISO(b, today), time: "09:00", details: `Monthly bill – ${money.fmt(b.amount)}${w ? `\nUsually paid from ${w.name}` : ""}\nOpen CostTracker and tap Mark paid to log it.`, monthly: true };
+}
+// Things that need attention in the next 7 days (overdue included)
+function upcomingSummary(reminders, bills, today, days = 7) {
+  const items = [];
+  reminders.forEach((r) => { if (!r.done && dayDiff(r.date) <= days) items.push({ kind: r.kind, amount: r.amount || 0, diff: dayDiff(r.date) }); });
+  bills.forEach((b) => { const st = billStatus(b, today); if (!st.paid && st.diff <= days) items.push({ kind: "pay", amount: b.amount, diff: st.diff, bill: true }); });
+  return {
+    count: items.length,
+    urgent: items.filter((i) => i.diff <= 0).length,
+    bills: items.filter((i) => i.bill).length,
+    toPay: items.filter((i) => i.kind === "pay").reduce((s, i) => s + i.amount, 0),
+    toReceive: items.filter((i) => i.kind === "receive").reduce((s, i) => s + i.amount, 0),
+  };
 }
 
 /* ================= SMALL UI PIECES ================= */
@@ -917,6 +1024,95 @@ function ScanSheet({ mode, wallets, money, onSave, onClose, theme }) {
   );
 }
 
+function CalendarSheet({ ev, onClose, intro }) {
+  return (
+    <Sheet title="Add to my calendar" subtitle="Your phone's calendar will send the notification — even when CostTracker is closed." onClose={onClose}>
+      {intro && <div className="flex items-center gap-2 bg-emerald-50 text-emerald-700 rounded-2xl px-3 py-2 text-sm font-semibold mb-4"><Icon name="CheckCircle2" size={18} />{intro}</div>}
+      <div className="rounded-2xl bg-slate-50 p-3 mb-4">
+        <div className="font-bold text-slate-800">{ev.title}</div>
+        <div className="text-xs text-slate-500 mt-0.5">{whenLabel(ev.date, ev.time)}{ev.monthly ? " · repeats every month" : ""}</div>
+        <div className="text-[11px] text-slate-400 mt-1">Alerts: 30 minutes before, and on time</div>
+      </div>
+      <a href={googleCalendarUrl(ev)} target="_blank" rel="noopener noreferrer" className="w-full flex items-center gap-3 p-3 rounded-2xl border border-slate-200 hover:bg-slate-50 mb-2">
+        <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center"><Icon name="CalendarPlus" size={20} /></div>
+        <div className="flex-1"><div className="font-semibold text-sm text-slate-800">Google Calendar</div><div className="text-xs text-slate-500">Best for Android and Gmail users</div></div>
+        <Icon name="ExternalLink" size={16} className="text-slate-400" />
+      </a>
+      <button onClick={() => downloadICS(ev)} className="w-full flex items-center gap-3 p-3 rounded-2xl border border-slate-200 hover:bg-slate-50 text-left">
+        <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center"><Icon name="CalendarDays" size={20} /></div>
+        <div className="flex-1"><div className="font-semibold text-sm text-slate-800">Phone calendar (.ics file)</div><div className="text-xs text-slate-500">iPhone, Samsung, Outlook — open the file, then tap Add</div></div>
+        <Icon name="Download" size={16} className="text-slate-400" />
+      </button>
+      <p className="text-[11px] text-slate-400 mt-4 flex gap-1"><Icon name="Info" size={12} className="shrink-0 mt-0.5" />In Google Calendar, tap Save. The 30-minute alert follows your calendar's default notification setting.</p>
+      <button onClick={onClose} className="w-full py-3 mt-2 text-sm font-semibold text-slate-500">Not now</button>
+    </Sheet>
+  );
+}
+
+function ReminderSheet({ mode, wallets, money, initial, onSave, onDelete, onClose, theme }) {
+  const [kind, setKind] = useState(initial?.kind || "pay");
+  const [title, setTitle] = useState(initial?.title || "");
+  const [amount, setAmount] = useState(initial && initial.amount ? String(money.fromPHP(initial.amount)) : "");
+  const [date, setDate] = useState(initial?.date || toISO(new Date(startOfToday().getTime() + DAY)));
+  const [time, setTime] = useState(initial?.time || "09:00");
+  const [repeat, setRepeat] = useState(initial?.repeat || "none");
+  const [walletId, setWalletId] = useState(initial?.walletId || wallets[0]?.id);
+  const [catTouched, setCatTouched] = useState(!!initial);
+  const [category, setCategory] = useState(initial?.category || DEFAULT_CAT[mode].expense);
+  const txType = REMINDER_KINDS[kind].txType || "expense";
+  const cats = CATEGORIES[mode].filter((c) => c.type === txType);
+  useEffect(() => {
+    if (catTouched) return;
+    const g = parseQuick(title + " 1", mode);
+    const fromTitle = g && getCat(g.category).type === txType && g.category !== DEFAULT_CAT[mode][txType] ? g.category : null;
+    setCategory(fromTitle || DEFAULT_CAT[mode][txType]);
+  }, [title, kind]);
+  const amt = parseFloat(amount) || 0;
+  const valid = title.trim() && date && (kind === "task" || amt > 0);
+  const examples = mode === "personal"
+    ? { pay: ["Credit card", "Pay utang kay Ate", "Tuition"], receive: ["Mark pays back utang", "13th month pay", "Client payment"], task: ["Check GCash balance", "Plan next month's budget"] }
+    : { pay: ["Supplier restock", "Top up FB ads", "BIR quarterly tax"], receive: ["J&T COD remittance", "Shopee payout", "Reseller payment"], task: ["Count stock", "Follow up unpaid orders"] };
+  return (
+    <Sheet title={initial ? "Edit reminder" : "New money reminder"} subtitle="Never miss a bayarin, remittance or utang again." onClose={onClose}>
+      <div className="grid grid-cols-3 gap-1 bg-slate-100 rounded-2xl p-1 mb-1">
+        {Object.entries(REMINDER_KINDS).map(([k, v]) => (
+          <button key={k} onClick={() => { setKind(k); }} className={`py-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1 transition ${kind === k ? "bg-white shadow" : "text-slate-500"}`} style={kind === k ? { color: v.color } : {}}>
+            <Icon name={v.icon} size={15} />{v.label}
+          </button>
+        ))}
+      </div>
+      <p className="text-[11px] text-slate-400 mb-3 px-1">{REMINDER_KINDS[kind].hint}</p>
+      <Field label="What is it?">
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={`e.g. ${examples[kind][0]}`} className={inputCls} autoFocus={!initial} />
+        {!title && <div className="flex gap-1.5 mt-2 flex-wrap">{examples[kind].map((ex) => <button key={ex} onClick={() => setTitle(ex)} className="text-xs bg-slate-100 text-slate-600 rounded-full px-2.5 py-1">{ex}</button>)}</div>}
+      </Field>
+      {kind !== "task" && (
+        <Field label={`Amount (${money.cur})`}>
+          <input type="number" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" className={inputCls + " text-lg font-bold"} />
+        </Field>
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="Date"><input type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} className={inputCls + " px-2"} /></Field>
+        <Field label="Time"><input type="time" value={time} onChange={(e) => setTime(e.target.value)} className={inputCls + " px-2"} /></Field>
+      </div>
+      <Field label="Repeat">
+        <div className="grid grid-cols-2 gap-1.5">
+          {[["none", "One time"], ["monthly", "Every month"]].map(([v, l]) => <button key={v} onClick={() => setRepeat(v)} className={`py-2 rounded-xl text-sm font-bold ${repeat === v ? theme.solid + " text-white" : "bg-slate-100 text-slate-600"}`}>{l}</button>)}
+        </div>
+      </Field>
+      {kind !== "task" && (
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="Category"><select value={category} onChange={(e) => { setCategory(e.target.value); setCatTouched(true); }} className={inputCls}>{cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+          <Field label={kind === "pay" ? "Pay from" : "Receive in"}><select value={walletId} onChange={(e) => setWalletId(e.target.value)} className={inputCls}>{wallets.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></Field>
+        </div>
+      )}
+      <button disabled={!valid} onClick={() => onSave({ ...(initial || {}), id: initial?.id || uid(), mode, kind, title: title.trim(), amount: kind === "task" ? 0 : money.toPHP(amt), date, time, repeat, walletId, category, done: initial?.done || false })}
+        className={`w-full py-3.5 rounded-2xl text-white font-bold mt-1 ${valid ? theme.solid : "bg-slate-300"}`}>{initial ? "Save changes" : "Save reminder"}</button>
+      {initial && onDelete && <button onClick={() => onDelete(initial)} className="w-full py-3 mt-2 rounded-2xl text-rose-500 font-semibold hover:bg-rose-50 flex items-center justify-center gap-2"><Icon name="Trash2" size={16} />Delete reminder</button>}
+    </Sheet>
+  );
+}
+
 function SettingsSheet({ data, money, setCurrency, setCycle, onReset, onClear, onExportAll, onClose, theme }) {
   return (
     <Sheet title="Settings" subtitle="Everything stays on this device. No sign-up needed." onClose={onClose}>
@@ -963,7 +1159,7 @@ function BudgetBars({ groups, spentByGroup, budgets, factor, money, compact }) {
   );
 }
 
-function BillsList({ bills, wallets, money, today, onPay, onDelete, limit }) {
+function BillsList({ bills, wallets, money, today, onPay, onDelete, onCalendar, limit }) {
   const sorted = [...bills].map((b) => ({ b, st: billStatus(b, today) })).sort((x, y) => x.st.diff - y.st.diff);
   const list = limit ? sorted.filter((x) => !x.st.paid).slice(0, limit) : sorted;
   if (!list.length) return <div className="text-sm text-slate-500 text-center py-4">All caught up! No bills due right now. 🎉</div>;
@@ -984,10 +1180,84 @@ function BillsList({ bills, wallets, money, today, onPay, onDelete, limit }) {
             ) : (
               <button onClick={() => onPay(b)} className="text-xs font-bold px-3 py-2 rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 shrink-0">Mark paid</button>
             )}
+            {onCalendar && <button onClick={() => onCalendar(b)} className="p-1.5 text-slate-400 hover:text-blue-500" aria-label={`Add ${b.name} to calendar`} title="Add to my calendar"><Icon name="CalendarPlus" size={16} /></button>}
             {onDelete && <button onClick={() => onDelete(b)} className="p-1.5 text-slate-300 hover:text-rose-400" aria-label={`Remove ${b.name}`}><Icon name="Trash2" size={15} /></button>}
           </div>
         );
       })}
+    </div>
+  );
+}
+
+function ReminderRow({ r, wallets, money, onDone, onCalendar, onEdit }) {
+  const k = REMINDER_KINDS[r.kind] || REMINDER_KINDS.task;
+  const diff = dayDiff(r.date);
+  const late = !r.done && diff < 0;
+  const w = wallets.find((x) => x.id === r.walletId);
+  return (
+    <div className={`flex items-center gap-3 py-2.5 ${r.done ? "opacity-60" : ""}`}>
+      <button onClick={() => onEdit(r)} className="flex items-center gap-3 flex-1 min-w-0 text-left">
+        <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: k.color + "1f", color: k.color }}><Icon name={k.icon} size={19} /></div>
+        <div className="min-w-0">
+          <div className={`text-sm font-semibold text-slate-800 truncate ${r.done ? "line-through" : ""}`}>{r.title}{r.amount > 0 && <span className="font-normal text-slate-400"> · {money.fmt(r.amount)}</span>}</div>
+          <div className={`text-[11px] font-medium truncate ${late ? "text-rose-500" : diff === 0 && !r.done ? "text-amber-600" : "text-slate-400"}`}>
+            {late ? `${-diff} day${diff === -1 ? "" : "s"} late · ` : ""}{whenLabel(r.date, r.time)}{r.repeat === "monthly" ? " · monthly" : ""}{w && r.kind !== "task" ? ` · ${w.name}` : ""}
+          </div>
+        </div>
+      </button>
+      {!r.done && <button onClick={() => onCalendar(r)} className="p-1.5 text-slate-400 hover:text-blue-500" aria-label={`Add ${r.title} to calendar`} title="Add to my calendar"><Icon name="CalendarPlus" size={17} /></button>}
+      {!r.done
+        ? <button onClick={() => onDone(r)} className="text-xs font-bold px-3 py-2 rounded-xl text-white shrink-0" style={{ background: k.color }}>{r.kind === "pay" ? "Paid" : r.kind === "receive" ? "Received" : "Done"}</button>
+        : <span className="text-xs font-bold text-emerald-600 flex items-center gap-1 px-1"><Icon name="CheckCircle2" size={15} />Done</span>}
+    </div>
+  );
+}
+
+function RemindersScreen({ data, mode, money, theme, wallets, bills, today, reminders, onAdd, onEdit, onDone, onCalendar, onBillCalendar, onPayBill }) {
+  const [showDone, setShowDone] = useState(false);
+  const open = reminders.filter((r) => !r.done).sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+  const done = reminders.filter((r) => r.done);
+  const groups = [
+    { name: "Overdue", items: open.filter((r) => dayDiff(r.date) < 0), tone: "text-rose-500" },
+    { name: "Today", items: open.filter((r) => dayDiff(r.date) === 0), tone: "text-amber-600" },
+    { name: "Next 7 days", items: open.filter((r) => dayDiff(r.date) >= 1 && dayDiff(r.date) <= 7), tone: "text-slate-600" },
+    { name: "Later", items: open.filter((r) => dayDiff(r.date) > 7), tone: "text-slate-600" },
+  ].filter((g) => g.items.length);
+  const sum = upcomingSummary(reminders, bills, today);
+  const unpaidBills = bills.filter((b) => !billStatus(b, today).paid);
+  return (
+    <div className="px-4">
+      <div className="flex items-center justify-between mb-3">
+        <h1 className="text-xl font-extrabold text-slate-800">Reminders</h1>
+        <button onClick={onAdd} className={`flex items-center gap-1.5 text-xs font-bold text-white rounded-xl px-3 py-2 ${theme.solid}`}><Icon name="Plus" size={15} />New reminder</button>
+      </div>
+      <div className="grid grid-cols-2 gap-2 mb-3">
+        <div className="rounded-2xl p-3 bg-rose-50"><div className="text-[11px] text-rose-500 font-semibold">TO PAY · 7 DAYS</div><div className="text-lg font-extrabold text-slate-800">{money.fmt(sum.toPay)}</div></div>
+        <div className="rounded-2xl p-3 bg-emerald-50"><div className="text-[11px] text-emerald-600 font-semibold">COMING IN · 7 DAYS</div><div className="text-lg font-extrabold text-slate-800">{money.fmt(sum.toReceive)}</div></div>
+      </div>
+      <div className="flex gap-2 items-start bg-blue-50 text-blue-700 rounded-2xl px-3 py-2.5 text-xs mb-1">
+        <Icon name="BellRing" size={15} className="shrink-0 mt-0.5" />
+        <span>Tap <Icon name="CalendarPlus" size={13} className="inline -mt-0.5" /> on any reminder to add it to your phone's calendar. Your phone will notify you on time, even when this app is closed.</span>
+      </div>
+      {groups.length === 0 && (
+        <Card className="mt-3"><div className="text-center py-6 text-sm text-slate-500"><Icon name="BellOff" size={28} className="mx-auto mb-2 text-slate-300" />No reminders yet. Add one for a bayarin, remittance or utang.</div></Card>
+      )}
+      {groups.map((g) => (
+        <div key={g.name}>
+          <SectionTitle><span className={g.tone}>{g.name}</span> <span className="text-slate-400 font-medium text-xs ml-1">{g.items.length}</span></SectionTitle>
+          <Card className="py-1 divide-y divide-slate-100">{g.items.map((r) => <ReminderRow key={r.id} r={r} wallets={wallets} money={money} onDone={onDone} onCalendar={onCalendar} onEdit={onEdit} />)}</Card>
+        </div>
+      ))}
+      <SectionTitle tip="Your recurring bills from the Budgets tab. Add them to your calendar once — they repeat every month.">Monthly bills <span className="text-slate-400 font-medium text-xs ml-1">{unpaidBills.length} unpaid</span></SectionTitle>
+      <Card className="py-1"><BillsList bills={bills} wallets={wallets} money={money} today={today} onPay={onPayBill} onCalendar={onBillCalendar} /></Card>
+      {done.length > 0 && (
+        <>
+          <button onClick={() => setShowDone(!showDone)} className="w-full flex items-center justify-between mt-5 px-1 text-sm font-bold text-slate-500">
+            <span>Done ({done.length})</span><Icon name={showDone ? "ChevronUp" : "ChevronDown"} size={16} />
+          </button>
+          {showDone && <Card className="py-1 mt-2 divide-y divide-slate-100">{done.map((r) => <ReminderRow key={r.id} r={r} wallets={wallets} money={money} onDone={onDone} onCalendar={onCalendar} onEdit={onEdit} />)}</Card>}
+        </>
+      )}
     </div>
   );
 }
@@ -1011,8 +1281,24 @@ function HomeScreen(p) {
     return { m, bal, net: sumBy(tx, "income") - sumBy(tx, "expense") };
   });
 
+  const rs = p.reminderSummary;
   return (
     <div className="px-4">
+      {rs.count > 0 && (
+        <button onClick={p.openReminders} className={`w-full mb-3 flex items-center gap-3 rounded-2xl px-3 py-2.5 text-left border anim-fade ${rs.urgent ? "bg-amber-50 border-amber-200" : "bg-white border-slate-200"}`}>
+          <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${rs.urgent ? "bg-amber-400 text-white" : theme.soft + " " + theme.text}`}><Icon name="BellRing" size={18} /></div>
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-bold text-slate-800">{rs.urgent ? `${rs.urgent} due today or late` : "Coming up this week"} <span className="font-normal text-slate-500">· {rs.count} item{rs.count > 1 ? "s" : ""}</span></div>
+            <div className="text-[11px] text-slate-500 truncate">
+              {rs.toPay > 0 && <span className="text-rose-500 font-semibold">{money.fmt(rs.toPay)} to pay</span>}
+              {rs.toPay > 0 && rs.toReceive > 0 && " · "}
+              {rs.toReceive > 0 && <span className="text-emerald-600 font-semibold">{money.fmt(rs.toReceive)} coming in</span>}
+              {rs.toPay === 0 && rs.toReceive === 0 && "Tap to see your reminders"}
+            </div>
+          </div>
+          <Icon name="ChevronRight" size={18} className="text-slate-400" />
+        </button>
+      )}
       <div className={`rounded-3xl p-5 text-white bg-gradient-to-br ${theme.grad} shadow-lg relative overflow-hidden`}>
         <div className="absolute -right-8 -top-8 w-36 h-36 rounded-full bg-white/10" />
         <div className="absolute -right-2 bottom-0 w-20 h-20 rounded-full bg-white/10" />
@@ -1360,6 +1646,31 @@ function App() {
   };
   const deleteBill = (b) => { if (!window.confirm(`Remove "${b.name}" from your recurring bills? Past payments stay in your history.`)) return; set((d) => ({ bills: d.bills.filter((x) => x.id !== b.id) })); toast({ msg: "Bill removed." }); };
 
+  const reminders = (data.reminders || []).filter((r) => r.mode === mode);
+  const reminderSummary = upcomingSummary(reminders, bills, today);
+
+  const saveReminder = (r) => {
+    const isNew = !(data.reminders || []).some((x) => x.id === r.id);
+    set((d) => ({ reminders: isNew ? [...(d.reminders || []), r] : d.reminders.map((x) => (x.id === r.id ? r : x)) }));
+    if (isNew) setSheet({ type: "calendar", ev: reminderEvent(r, money, data.wallets), intro: "Reminder saved! Want your phone to remind you?" });
+    else { setSheet(null); toast({ msg: "Reminder updated." }); }
+  };
+  const deleteReminder = (r) => {
+    if (!window.confirm(`Delete the reminder "${r.title}"?`)) return;
+    set((d) => ({ reminders: d.reminders.filter((x) => x.id !== r.id) }));
+    setSheet(null);
+    toast({ msg: "Reminder deleted.", undo: () => set((d) => ({ reminders: [...d.reminders, r] })) });
+  };
+  const doneReminder = (r) => {
+    const k = REMINDER_KINDS[r.kind] || REMINDER_KINDS.task;
+    const tx = k.txType && r.amount > 0 ? { id: uid(), ts: Date.now(), mode: r.mode, type: k.txType, category: r.category || DEFAULT_CAT[r.mode][k.txType], amount: r.amount, walletId: r.walletId, date: toISO(today), note: r.title, reminderId: r.id } : null;
+    const updated = r.repeat === "monthly" ? { ...r, date: addMonthISO(r.date) } : { ...r, done: true };
+    set((d) => ({ reminders: d.reminders.map((x) => (x.id === r.id ? updated : x)), transactions: tx ? [tx, ...d.transactions] : d.transactions }));
+    const w = data.wallets.find((x) => x.id === r.walletId);
+    const msg = tx ? `${r.title}: ${money.fmt(r.amount)} ${tx.type === "income" ? "added to" : "paid from"} ${w ? w.name : "wallet"}.${r.repeat === "monthly" ? " Next one is set." : ""}` : `Nice! "${r.title}" is done.`;
+    toast({ msg, undo: () => set((d) => ({ reminders: d.reminders.map((x) => (x.id === r.id ? r : x)), transactions: tx ? d.transactions.filter((x) => x.id !== tx.id) : d.transactions })) });
+  };
+
   const openTx = (t) => {
     if (t.type === "transfer") {
       const a = data.wallets.find((w) => w.id === t.walletId), b = data.wallets.find((w) => w.id === t.toWalletId);
@@ -1391,6 +1702,10 @@ function App() {
               <select value={data.currency} onChange={(e) => set({ currency: e.target.value })} className="bg-white border border-slate-200 rounded-xl px-2 py-1.5 text-xs font-bold text-slate-700 focus:outline-none" aria-label="Currency">
                 {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
+              <button onClick={() => setTab("reminders")} className={`relative p-2 rounded-xl border hover:bg-slate-50 ${tab === "reminders" ? theme.soft + " " + theme.text + " border-transparent" : "bg-white border-slate-200 text-slate-600"}`} aria-label="Reminders">
+                <Icon name="Bell" size={17} />
+                {reminderSummary.urgent > 0 && <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">{reminderSummary.urgent}</span>}
+              </button>
               <button onClick={() => setSheet({ type: "settings" })} className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:bg-slate-50" aria-label="Settings"><Icon name="Settings" size={17} /></button>
             </div>
           </div>
@@ -1413,11 +1728,15 @@ function App() {
 
         <main key={mode + tab} className="anim-fade">
           {tab === "home" && <HomeScreen {...common} balances={allBalances} allBalances={allBalances} period={period} spentByGroup={spentByGroup} safe={safe} setTab={setTab}
+            reminderSummary={reminderSummary} openReminders={() => setTab("reminders")}
             onQuickLog={(t) => addTx(t, `Logged ${money.fmt(t.amount)} · ${getCat(t.category).name}`)} onPayBill={payBill} openTx={openTx}
             openScan={() => setSheet({ type: "scan" })} openTransfer={() => setSheet({ type: "transfer" })} openAddWallet={() => setSheet({ type: "wallet" })} />}
           {tab === "transactions" && <TransactionsScreen {...common} openTx={openTx} toast={toast} />}
           {tab === "budgets" && <BudgetsScreen {...common} setCycle={(c) => set({ cycle: c })} openBudgetEdit={() => setSheet({ type: "budgets" })} openAddBill={() => setSheet({ type: "bill" })} onPayBill={payBill} onDeleteBill={deleteBill} />}
           {tab === "insights" && <InsightsScreen {...common} period={period} safeBase={safe} toast={toast} />}
+          {tab === "reminders" && <RemindersScreen {...common} reminders={reminders} onAdd={() => setSheet({ type: "reminder" })} onEdit={(r) => setSheet({ type: "reminder", initial: r })}
+            onDone={doneReminder} onCalendar={(r) => setSheet({ type: "calendar", ev: reminderEvent(r, money, data.wallets) })}
+            onBillCalendar={(b) => setSheet({ type: "calendar", ev: billEvent(b, money, data.wallets, today) })} onPayBill={payBill} />}
         </main>
 
         {/* Toast */}
@@ -1454,6 +1773,8 @@ function App() {
         {sheet?.type === "wallet" && <WalletSheet mode={mode} money={money} theme={theme} onClose={() => setSheet(null)} onSave={(w) => { set((d) => ({ wallets: [...d.wallets, w] })); setSheet(null); toast({ msg: `${w.name} added!` }); }} />}
         {sheet?.type === "bill" && <BillSheet mode={mode} wallets={wallets} money={money} theme={theme} onClose={() => setSheet(null)} onSave={(b) => { set((d) => ({ bills: [...d.bills, b] })); setSheet(null); toast({ msg: `${b.name} added to your bills radar.` }); }} />}
         {sheet?.type === "budgets" && <BudgetEditSheet mode={mode} budgets={data.budgets[mode]} money={money} theme={theme} onClose={() => setSheet(null)} onSave={(b) => { set((d) => ({ budgets: { ...d.budgets, [mode]: b } })); setSheet(null); toast({ msg: "Budgets saved. You've got this!" }); }} />}
+        {sheet?.type === "reminder" && <ReminderSheet mode={mode} wallets={wallets} money={money} theme={theme} initial={sheet.initial} onSave={saveReminder} onDelete={deleteReminder} onClose={() => setSheet(null)} />}
+        {sheet?.type === "calendar" && <CalendarSheet ev={sheet.ev} intro={sheet.intro} onClose={() => setSheet(null)} />}
         {sheet?.type === "transferDetail" && (
           <Sheet title="Transfer" onClose={() => setSheet(null)}>
             <div className="text-center py-2">
