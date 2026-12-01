@@ -5,6 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#10b981" />
 <title>CostTracker – Personal & Business Budget</title>
+<!-- Install as an app (PWA) -->
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" type="image/png" href="icons/favicon-64.png" />
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="CostTracker" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<script>
+  // Catch Chrome's install offer early, before the app loads.
+  window.__installEvt = null;
+  window.addEventListener("beforeinstallprompt", function (e) { e.preventDefault(); window.__installEvt = e; window.dispatchEvent(new Event("ct-install-ready")); });
+  window.addEventListener("appinstalled", function () { window.__installEvt = null; window.dispatchEvent(new Event("ct-installed")); });
+  if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });
+  }
+</script>
 <script src="https://cdn.tailwindcss.com"></script>
 <script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
 <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
@@ -1113,7 +1130,112 @@ function ReminderSheet({ mode, wallets, money, initial, onSave, onDelete, onClos
   );
 }
 
-function SettingsSheet({ data, money, setCurrency, setCycle, onReset, onClear, onExportAll, onClose, theme }) {
+/* ================= INSTALL AS APP ================= */
+function detectPlatform() {
+  const ua = navigator.userAgent || "";
+  if (/FBAN|FBAV|FB_IAB|Messenger|Instagram|Line\/|TikTok|musical_ly/i.test(ua)) return "inapp";
+  const iOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (iOS) return "ios";
+  if (/Android/i.test(ua)) return "android";
+  return "desktop";
+}
+const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+
+function useInstall() {
+  const [evt, setEvt] = useState(() => window.__installEvt);
+  const [installed, setInstalled] = useState(isStandalone);
+  useEffect(() => {
+    const ready = () => setEvt(window.__installEvt);
+    const done = () => { setEvt(null); setInstalled(true); };
+    window.addEventListener("ct-install-ready", ready);
+    window.addEventListener("ct-installed", done);
+    return () => { window.removeEventListener("ct-install-ready", ready); window.removeEventListener("ct-installed", done); };
+  }, []);
+  const platform = useMemo(detectPlatform, []);
+  // Returns true if the browser's own install popup was shown.
+  const promptInstall = async () => {
+    if (!evt) return false;
+    evt.prompt();
+    try { const choice = await evt.userChoice; if (choice && choice.outcome === "accepted") setInstalled(true); } catch (e) {}
+    window.__installEvt = null;
+    setEvt(null);
+    return true;
+  };
+  return { canPrompt: !!evt, installed, platform, promptInstall };
+}
+
+function Step({ n, children }) {
+  return (
+    <div className="flex gap-3 items-start mb-3">
+      <div className="w-7 h-7 rounded-full bg-emerald-500 text-white text-sm font-bold flex items-center justify-center shrink-0">{n}</div>
+      <div className="text-sm text-slate-700 pt-1 leading-snug">{children}</div>
+    </div>
+  );
+}
+const Key = ({ icon, children }) => <span className="inline-flex items-center gap-1 bg-slate-100 rounded-lg px-1.5 py-0.5 font-semibold text-slate-800 align-middle">{icon && <Icon name={icon} size={14} />}{children}</span>;
+
+function InstallSheet({ platform, onClose, toast }) {
+  const link = location.href.split("?")[0].split("#")[0];
+  const copy = async () => { try { await navigator.clipboard.writeText(link); toast({ msg: "Link copied! Paste it in Chrome or Safari." }); } catch (e) { window.prompt("Copy this link:", link); } };
+  return (
+    <Sheet title="Install CostTracker" subtitle="Get an app icon on your home screen. Opens full screen, no browser bar." onClose={onClose}>
+      <div className="flex items-center gap-3 bg-slate-50 rounded-2xl p-3 mb-4">
+        <img src="icons/icon-192.png" alt="" className="w-14 h-14 rounded-2xl shadow" onError={(e) => { e.currentTarget.style.display = "none"; }} />
+        <div><div className="font-bold text-slate-800">CostTracker</div><div className="text-xs text-slate-500">Free · Your data stays on your phone</div></div>
+      </div>
+      {platform === "inapp" && (
+        <>
+          <div className="bg-amber-50 text-amber-700 rounded-2xl px-3 py-2 text-sm mb-4">You opened this inside Messenger or Facebook. Apps can't be installed from here, so open it in your phone's browser first.</div>
+          <Step n={1}>Tap the <Key icon="MoreHorizontal">⋯</Key> or <Key icon="MoreVertical">⋮</Key> menu at the top or bottom of the screen.</Step>
+          <Step n={2}>Choose <Key>Open in browser</Key> (or <Key>Open in Chrome</Key> / <Key>Open in Safari</Key>).</Step>
+          <Step n={3}>In the browser, tap <Key icon="Download">Install app</Key> again.</Step>
+          <button onClick={copy} className="w-full py-3 rounded-2xl bg-slate-800 text-white font-bold flex items-center justify-center gap-2 mt-1"><Icon name="Copy" size={16} />Copy link instead</button>
+        </>
+      )}
+      {platform === "ios" && (
+        <>
+          <p className="text-xs text-slate-500 mb-3">On iPhone, use <b>Safari</b> for this.</p>
+          <Step n={1}>Tap the <Key icon="Share">Share</Key> button (the square with an arrow, at the bottom of Safari).</Step>
+          <Step n={2}>Scroll down and tap <Key icon="SquarePlus">Add to Home Screen</Key>.</Step>
+          <Step n={3}>Tap <Key>Add</Key> at the top right. Done — look for the green CostTracker icon!</Step>
+        </>
+      )}
+      {platform === "android" && (
+        <>
+          <Step n={1}>Tap the <Key icon="MoreVertical">⋮</Key> menu at the top right of Chrome.</Step>
+          <Step n={2}>Tap <Key icon="Download">Install app</Key> or <Key icon="SquarePlus">Add to Home screen</Key>.</Step>
+          <Step n={3}>Tap <Key>Install</Key>. The CostTracker icon will appear on your home screen.</Step>
+          <p className="text-[11px] text-slate-400 mt-1">Using Samsung Internet? Tap the <Key icon="Menu">☰</Key> menu, then "Add page to" → "Home screen".</p>
+        </>
+      )}
+      {platform === "desktop" && (
+        <>
+          <Step n={1}>In Chrome or Edge, click the <Key icon="MonitorDown">install</Key> icon at the right side of the address bar.</Step>
+          <Step n={2}>Or open the <Key icon="MoreVertical">⋮</Key> menu → <Key>Cast, save and share</Key> → <Key>Install page as app</Key>.</Step>
+          <Step n={3}>Click <Key>Install</Key>. CostTracker opens in its own window and gets a desktop icon.</Step>
+          <p className="text-[11px] text-slate-400 mt-1">Tip: it works best on your phone. Open this same link on your phone to install it there too.</p>
+        </>
+      )}
+      <p className="text-[11px] text-slate-400 mt-4 flex gap-1"><Icon name="Info" size={12} className="shrink-0 mt-0.5" />Each phone keeps its own data. Installing doesn't move data from your browser, so install first, then start adding entries.</p>
+    </Sheet>
+  );
+}
+
+function InstallCard({ onInstall, onDismiss }) {
+  return (
+    <div className="mx-4 mb-3 rounded-2xl bg-slate-800 text-white p-3 flex items-center gap-3 anim-fade">
+      <img src="icons/icon-192.png" alt="" className="w-11 h-11 rounded-xl shrink-0" onError={(e) => { e.currentTarget.style.display = "none"; }} />
+      <div className="flex-1 min-w-0">
+        <div className="text-sm font-bold">Install CostTracker</div>
+        <div className="text-[11px] text-slate-300 leading-snug">Get the app icon on your phone. Opens like a real app.</div>
+      </div>
+      <button onClick={onInstall} className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white text-sm font-bold shrink-0">Install</button>
+      <button onClick={onDismiss} className="p-1 text-slate-400 hover:text-white" aria-label="Hide install tip"><Icon name="X" size={16} /></button>
+    </div>
+  );
+}
+
+function SettingsSheet({ data, money, setCurrency, setCycle, onReset, onClear, onExportAll, onClose, theme, install, onInstall }) {
   return (
     <Sheet title="Settings" subtitle="Everything stays on this device. No sign-up needed." onClose={onClose}>
       <Field label="Currency" hint="Amounts are saved in PHP and shown in your chosen currency (approximate rates).">
@@ -1125,6 +1247,12 @@ function SettingsSheet({ data, money, setCurrency, setCycle, onReset, onClear, o
         </div>
       </Field>
       <div className="space-y-2 mt-4">
+        {install && !install.installed && (
+          <button onClick={onInstall} className="w-full flex items-center gap-3 p-3 rounded-2xl bg-emerald-50 hover:bg-emerald-100 text-left"><Icon name="Smartphone" size={20} className="text-emerald-600" /><div><div className="font-semibold text-emerald-700 text-sm">Install CostTracker as an app</div><div className="text-xs text-emerald-600">App icon on your home screen, opens full screen</div></div></button>
+        )}
+        {install && install.installed && (
+          <div className="w-full flex items-center gap-3 p-3 rounded-2xl bg-emerald-50 text-left"><Icon name="CheckCircle2" size={20} className="text-emerald-600" /><div className="font-semibold text-emerald-700 text-sm">Installed as an app on this device</div></div>
+        )}
         <button onClick={onExportAll} className="w-full flex items-center gap-3 p-3 rounded-2xl bg-slate-50 hover:bg-slate-100 text-left"><Icon name="Download" size={20} className="text-slate-500" /><div><div className="font-semibold text-slate-800 text-sm">Export everything to CSV</div><div className="text-xs text-slate-500">Personal + Business, for taxes or your bookkeeper</div></div></button>
         <button onClick={onReset} className="w-full flex items-center gap-3 p-3 rounded-2xl bg-slate-50 hover:bg-slate-100 text-left"><Icon name="RotateCcw" size={20} className="text-slate-500" /><div><div className="font-semibold text-slate-800 text-sm">Reset to sample data</div><div className="text-xs text-slate-500">Brings back the demo wallets and transactions</div></div></button>
         <button onClick={onClear} className="w-full flex items-center gap-3 p-3 rounded-2xl bg-rose-50 hover:bg-rose-100 text-left"><Icon name="Trash2" size={20} className="text-rose-500" /><div><div className="font-semibold text-rose-600 text-sm">Clear sample data & start fresh</div><div className="text-xs text-rose-400">Removes all transactions, wallets and bills</div></div></button>
@@ -1646,6 +1774,15 @@ function App() {
   };
   const deleteBill = (b) => { if (!window.confirm(`Remove "${b.name}" from your recurring bills? Past payments stay in your history.`)) return; set((d) => ({ bills: d.bills.filter((x) => x.id !== b.id) })); toast({ msg: "Bill removed." }); };
 
+  const install = useInstall();
+  const [installHidden, setInstallHidden] = useState(() => { try { return localStorage.getItem("ct_install_hidden") === "1"; } catch (e) { return false; } });
+  const startInstall = async () => {
+    if (install.canPrompt && install.platform !== "inapp") { const shown = await install.promptInstall(); if (shown) { setSheet(null); return; } }
+    setSheet({ type: "install" });
+  };
+  const hideInstallCard = () => { setInstallHidden(true); try { localStorage.setItem("ct_install_hidden", "1"); } catch (e) {} toast({ msg: "Okay! You can still install anytime in Settings." }); };
+  useEffect(() => { const h = () => toast({ msg: "Installed! Look for the CostTracker icon on your home screen." }); window.addEventListener("ct-installed", h); return () => window.removeEventListener("ct-installed", h); }, []);
+
   const reminders = (data.reminders || []).filter((r) => r.mode === mode);
   const reminderSummary = upcomingSummary(reminders, bills, today);
 
@@ -1719,6 +1856,7 @@ function App() {
           </div>
         </header>
 
+        {tab === "home" && !install.installed && !installHidden && <InstallCard onInstall={startInstall} onDismiss={hideInstallCard} />}
         {data.isSample && tab === "home" && (
           <div className="mx-4 mb-3 text-[11px] bg-amber-50 text-amber-700 rounded-2xl px-3 py-2 flex items-center gap-2">
             <Icon name="FlaskConical" size={14} className="shrink-0" /><span className="flex-1">You're exploring sample data. Clear it anytime in Settings.</span>
@@ -1774,7 +1912,8 @@ function App() {
         {sheet?.type === "bill" && <BillSheet mode={mode} wallets={wallets} money={money} theme={theme} onClose={() => setSheet(null)} onSave={(b) => { set((d) => ({ bills: [...d.bills, b] })); setSheet(null); toast({ msg: `${b.name} added to your bills radar.` }); }} />}
         {sheet?.type === "budgets" && <BudgetEditSheet mode={mode} budgets={data.budgets[mode]} money={money} theme={theme} onClose={() => setSheet(null)} onSave={(b) => { set((d) => ({ budgets: { ...d.budgets, [mode]: b } })); setSheet(null); toast({ msg: "Budgets saved. You've got this!" }); }} />}
         {sheet?.type === "reminder" && <ReminderSheet mode={mode} wallets={wallets} money={money} theme={theme} initial={sheet.initial} onSave={saveReminder} onDelete={deleteReminder} onClose={() => setSheet(null)} />}
-        {sheet?.type === "calendar" && <CalendarSheet ev={sheet.ev} intro={sheet.intro} onClose={() => setSheet(null)} />}
+        {sheet?.type === "install" && <InstallSheet platform={install.platform} toast={toast} onClose={() => setSheet(null)} />}
+        {sheet?.type === "calendar" &&<CalendarSheet ev={sheet.ev} intro={sheet.intro} onClose={() => setSheet(null)} />}
         {sheet?.type === "transferDetail" && (
           <Sheet title="Transfer" onClose={() => setSheet(null)}>
             <div className="text-center py-2">
@@ -1786,7 +1925,7 @@ function App() {
           </Sheet>
         )}
         {sheet?.type === "settings" && (
-          <SettingsSheet data={data} money={money} theme={theme} setCurrency={(c) => set({ currency: c })} setCycle={(c) => set({ cycle: c })} onClose={() => setSheet(null)}
+          <SettingsSheet data={data} money={money} theme={theme} install={install} onInstall={startInstall} setCurrency={(c) => set({ currency: c })} setCycle={(c) => set({ cycle: c })} onClose={() => setSheet(null)}
             onExportAll={() => { const n = downloadCSV(data.transactions, data.wallets, money, `CostTracker-all-${toISO(today)}.csv`); toast({ msg: `Downloaded ${n} entries as CSV.` }); }}
             onReset={() => { if (!window.confirm("Reset to sample data? Your current entries will be replaced.")) return; const s = buildSample(); s.currency = data.currency; s.mode = data.mode; setData(s); setSheet(null); setTab("home"); toast({ msg: "Sample data is back." }); }}
             onClear={() => { if (!window.confirm("Clear everything and start fresh? This removes all transactions, wallets and bills on this device.")) return; setData(emptyData(data)); setSheet(null); setTab("home"); toast({ msg: "Fresh start! Add your first wallet and entry." }); }} />
